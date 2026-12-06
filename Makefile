@@ -107,7 +107,10 @@ install-golangci-lint:
 	which golangci-lint && (golangci-lint --version | grep -q $(GOLANGCI_LINT_VERSION)) || curl -sSfL https://golangci-lint.run/install.sh | sh -s -- -b $(shell go env GOPATH)/bin v$(GOLANGCI_LINT_VERSION)
 
 govulncheck:
-	go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+	@# Pin the toolchain to the Go version from go.mod, so standard library vulnerabilities
+	@# are checked against the version used for building the bench image instead of the locally installed Go.
+	GO_VERSION=$$(go list -m -f '{{.GoVersion}}'); \
+	GOTOOLCHAIN=go$$GO_VERSION go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
 kind-up:
 	kind get clusters | grep -qx $(KIND_CLUSTER) || kind create cluster --config deploy/kind/kind.yml
