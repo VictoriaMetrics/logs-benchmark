@@ -122,24 +122,26 @@ func (s *lokiJSON) Send(ctx context.Context, b Batch) (int, error) {
 func (s *loki) Queries(p QueryParams) []Query {
 	return []Query{
 		{
-			// Exploratory
+			// Exploratory. The error queries filter on detected_level, which Loki
+			// derives from the level field of each line at ingestion
+			// (discover_log_levels, on by default), so they need no json stage.
 			Name:   "recent_errors",
 			Window: 5 * time.Minute,
-			Do:     s.logRange(`{app=~".+"} | json | level="error"`, 100),
+			Do:     s.logRange(`{app=~".+"} | detected_level="error"`, 100),
 			Check:  lokiCheckEntries(0),
 		},
 		{
 			// Analytical
 			Name:   "errors_by_app",
 			Window: time.Hour,
-			Do:     s.instant(`sum by (app) (count_over_time({app=~".+"} | json | level="error" [1h]))`),
+			Do:     s.instant(`sum by (app) (count_over_time({app=~".+"} | detected_level="error" [1h]))`),
 			Check:  lokiCheckSeries(1),
 		},
 		{
 			// By stream
 			Name:   "app_errors",
 			Window: time.Hour,
-			Do:     s.instant(fmt.Sprintf(`sum(count_over_time({app=%q} | json | level="error" [1h]))`, p.App)),
+			Do:     s.instant(fmt.Sprintf(`sum(count_over_time({app=%q} | detected_level="error" [1h]))`, p.App)),
 			Check:  lokiCheckSeries(1),
 		},
 		// needle (24h, token with zero hits) is intentionally omitted for Loki.
