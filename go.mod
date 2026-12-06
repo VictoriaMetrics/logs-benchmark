@@ -1,6 +1,6 @@
 module github.com/VictoriaMetrics/logs-benchmark
 
-go 1.27.3
+go 1.27.4
 
 require (
 	github.com/VictoriaMetrics/VictoriaMetrics v1.146.1-0.20260630165203-c82127b6d4d1
