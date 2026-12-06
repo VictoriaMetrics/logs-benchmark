@@ -10,3 +10,10 @@ singleBinary:
   persistence:
     size: 500Gi
     storageClass: standard-rwo
+
+# The querier processes at most max_concurrent queries and subqueries at once
+# (default 4), so a query uses at most that many cores; set to the 8 vCPUs of
+# the node.
+loki:
+  querier:
+    max_concurrent: 8
