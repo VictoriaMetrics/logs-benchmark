@@ -29,24 +29,31 @@ var (
 	role = flag.String("role", "writer", "Process role. Supported values: writer, querier")
 	// Systems under test as three position-paired arrays: -systemName[i],
 	// -systemType[i] and -systemAddr[i] describe one instance.
-	systemName     = flagutil.NewArrayString("systemName", "Instance name of a system under test (the 'system' metric label). Repeatable or comma-separated; position i pairs with -systemType and -systemAddr at i. Names must be unique.")
-	systemType     = flagutil.NewArrayString("systemType", "Engine type selecting the client adapter: victorialogs, victorialogs-loki, elasticsearch, opensearch, loki, loki-json, signoz, clickstack. Paired by position with -systemName.")
-	systemAddr     = flagutil.NewArrayString("systemAddr", "Base URL of the system at the same position in -systemName. Writer: the ingest endpoint; querier: the read endpoint.")
-	rate           = flag.Int("rate", 5000, "Target ingestion rate in lines per second (the ramp's start rate when -rampStep is set)")
-	rampStep       = flag.Int("rampStep", 0, "Ingest test: raise the target rate by this many lines/s every -rampInterval; 0 keeps -rate fixed")
-	rampInterval   = flag.Duration("rampInterval", 5*time.Minute, "Ingest test: how long to hold each ramp step")
-	rampMax        = flag.Int("rampMax", 0, "Ingest test: stop raising the target rate at this many lines/s; 0 means no cap")
-	rampHold       = flag.Duration("rampHold", 0, "Ingest test: after the target rate reaches -rampMax, keep ingesting for this long, then stop generating and hold idle; 0 runs until stopped")
-	workers        = flag.Int("workers", 0, "Send workers per system, i.e. in-flight requests per system; each encodes a batch (CPU) then blocks on the system's ack (I/O). 0 means 2x the available CPUs, enough in-flight requests to hide ack latency")
-	batchLines     = flag.Int("batchLines", 2000, "The number of lines per ingestion request")
-	generators     = flag.Int("generators", 0, "Parallel generator goroutines feeding the fan-out; generation is CPU-bound, so 0 means the number of available CPUs")
-	buffer         = flag.Int("buffer", 8192, "Per-system fan-out channel capacity")
-	dropOnFull     = flag.Bool("dropOnFull", false, "Drop on a full per-system channel (ingest) instead of blocking (query)")
-	hosts          = flag.Int("hosts", 8, "Host cardinality; the number of log streams equals -hosts multiplied by -apps")
-	apps           = flag.Int("apps", 4, "App cardinality; the number of log streams equals -hosts multiplied by -apps")
-	seed           = flag.Int64("seed", 1, "Generator seed for reproducible records")
-	queryInterval  = flag.Duration("queryInterval", time.Minute, "How frequently the querier starts a round of the query set; 0 disables the query loop (the stored-rows loop still runs)")
-	queryTimeout   = flag.Duration("queryTimeout", 30*time.Second, "Per-query and per-stored-rows-sample timeout; a timed-out query counts as an error")
+	systemName = flagutil.NewArrayString("systemName", "Instance name of a system under test (the 'system' metric label). Repeatable or comma-separated; position i pairs with -systemType and -systemAddr at i. Names must be unique.")
+	systemType = flagutil.NewArrayString("systemType", "Engine type selecting the client adapter: victorialogs, victorialogs-loki, elasticsearch, opensearch, loki, loki-json, signoz, clickstack. Paired by position with -systemName.")
+	systemAddr = flagutil.NewArrayString("systemAddr", "Base URL of the system at the same position in -systemName. Writer: the ingest endpoint; querier: the read endpoint.")
+
+	rate         = flag.Int("rate", 5000, "Target ingestion rate in lines per second (the ramp's start rate when -rampStep is set; lines per second of simulated time when -backfillStart is set)")
+	rampStep     = flag.Int("rampStep", 0, "Ingest test: raise the target rate by this many lines/s every -rampInterval; 0 keeps -rate fixed")
+	rampInterval = flag.Duration("rampInterval", 5*time.Minute, "Ingest test: how long to hold each ramp step")
+	rampMax      = flag.Int("rampMax", 0, "Ingest test: stop raising the target rate at this many lines/s; 0 means no cap")
+	rampHold     = flag.Duration("rampHold", 0, "Ingest test: after the target rate reaches -rampMax, keep ingesting for this long, then stop generating and hold idle; 0 runs until stopped")
+
+	workers    = flag.Int("workers", 0, "Send workers per system, i.e. in-flight requests per system; each encodes a batch (CPU) then blocks on the system's ack (I/O). 0 means 2x the available CPUs, enough in-flight requests to hide ack latency")
+	batchLines = flag.Int("batchLines", 2000, "The number of lines per ingestion request")
+	generators = flag.Int("generators", 0, "Parallel generator goroutines feeding the fan-out; generation is CPU-bound, so 0 means the number of available CPUs")
+	buffer     = flag.Int("buffer", 8192, "Per-system fan-out channel capacity")
+	dropOnFull = flag.Bool("dropOnFull", false, "Drop on a full per-system channel (ingest) instead of blocking (query)")
+
+	hosts         = flag.Int("hosts", 8, "Host cardinality; the number of log streams equals -hosts multiplied by -apps")
+	apps          = flag.Int("apps", 4, "App cardinality; the number of log streams equals -hosts multiplied by -apps")
+	seed          = flag.Int64("seed", 1, "Generator seed for reproducible records")
+	backfillStart = flag.String("backfillStart", "", "Backfill: RFC3339 start of the simulated time range; when set, the writer generates records with timestamps in [-backfillStart, -backfillEnd) at -rate lines per second of simulated time, as fast as the systems accept them. The process exits when the backfill finishes, so on Kubernetes run it as a Job instead of a Deployment to avoid writing the range twice")
+	backfillEnd   = flag.String("backfillEnd", "", "Backfill: RFC3339 end of the simulated time range")
+
+	queryInterval = flag.Duration("queryInterval", time.Minute, "How frequently the querier starts a round of the query set; 0 disables the query loop (the stored-rows loop still runs)")
+	queryTimeout  = flag.Duration("queryTimeout", 30*time.Second, "Per-query and per-stored-rows-sample timeout; a timed-out query counts as an error")
+
 	httpListenAddr = flag.String("httpListenAddr", ":8080", "TCP address to listen for incoming http requests, including /metrics")
 )
 
@@ -113,6 +120,17 @@ func main() {
 		for g := range gens {
 			gens[g] = synthetic.New(fleet, *seed+int64(g))
 		}
+		var bfStart, bfEnd time.Time
+		if *backfillStart != "" {
+			if bfStart, err = time.Parse(time.RFC3339, *backfillStart); err != nil {
+				logger.Fatalf("cannot parse -backfillStart: %s", err)
+			}
+		}
+		if *backfillEnd != "" {
+			if bfEnd, err = time.Parse(time.RFC3339, *backfillEnd); err != nil {
+				logger.Fatalf("cannot parse -backfillEnd: %s", err)
+			}
+		}
 		err = writer.Run(ctx, writer.Config{
 			Targets:      targets,
 			Generators:   gens,
@@ -125,13 +143,25 @@ func main() {
 			RampInterval: *rampInterval,
 			RampMax:      *rampMax,
 			RampHold:     *rampHold,
+
+			BackfillStart: bfStart,
+			BackfillEnd:   bfEnd,
 		})
 		if err != nil && !errors.Is(err, context.Canceled) {
 			logger.Fatalf("writer: %s", err)
 		}
-		// Hold here after the run completes, still serving /metrics, until shutdown.
-		// (a restarted process would re-run the ramp)
+		if !bfStart.IsZero() {
+			// Backfill is a one-shot job. It exits once the range is written,
+			// so the exit code reports whether it completed.
+			if ctx.Err() != nil {
+				logger.Fatalf("backfill interrupted; the systems hold a partial dataset")
+			}
+			logger.Infof("backfill complete")
+			break
+		}
 		if ctx.Err() == nil {
+			// Hold here after the run completes, still serving /metrics, until shutdown.
+			// (a restarted process would re-run the ramp)
 			logger.Infof("run complete; holding idle, still serving /metrics until shutdown")
 			<-ctx.Done()
 		}
